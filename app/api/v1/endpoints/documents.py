@@ -1,0 +1,233 @@
+"""
+Document management endpoints
+"""
+
+from typing import List, Optional
+from fastapi import APIRouter, HTTPException, Depends, UploadFile, File, Form
+from sqlalchemy.orm import Session
+
+from ...core.database import get_db
+from ...core.logging import logger
+from ...models.schemas import (
+    DocumentUploadResponse, DocumentInfo, DocumentListResponse, ErrorResponse
+)
+from ...models.database import Document, DocumentChunk, VectorEmbedding
+
+router = APIRouter()
+
+@router.get("/", response_model=DocumentListResponse)
+async def list_documents(
+    page: int = 1,
+    page_size: int = 10,
+    category: Optional[str] = None,
+    db: Session = Depends(get_db)
+):
+    """List all documents with pagination"""
+    try:
+        # Build query
+        query = db.query(Document)
+        
+        if category:
+            query = query.filter(Document.category == category)
+        
+        # Get total count
+        total_count = query.count()
+        
+        # Apply pagination
+        offset = (page - 1) * page_size
+        documents = query.offset(offset).limit(page_size).all()
+        
+        # Convert to response format
+        document_infos = []
+        for doc in documents:
+            document_info = DocumentInfo(
+                document_id=str(doc.id),
+                title=doc.title,
+                filename=doc.filename,
+                category=doc.category,
+                file_type=doc.file_type,
+                file_size=doc.file_size,
+                upload_timestamp=doc.upload_timestamp,
+                chunk_count=doc.chunk_count,
+                embedding_count=doc.embedding_count
+            )
+            document_infos.append(document_info)
+        
+        return DocumentListResponse(
+            documents=document_infos,
+            total_count=total_count,
+            page=page,
+            page_size=page_size
+        )
+        
+    except Exception as e:
+        logger.error(f"Error listing documents: {str(e)}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+@router.get("/{document_id}", response_model=DocumentInfo)
+async def get_document(
+    document_id: str,
+    db: Session = Depends(get_db)
+):
+    """Get specific document information"""
+    try:
+        document = db.query(Document).filter(Document.id == document_id).first()
+        
+        if not document:
+            raise HTTPException(status_code=404, detail="Document not found")
+        
+        return DocumentInfo(
+            document_id=str(document.id),
+            title=document.title,
+            filename=document.filename,
+            category=document.category,
+            file_type=document.file_type,
+            file_size=document.file_size,
+            upload_timestamp=document.upload_timestamp,
+            chunk_count=document.chunk_count,
+            embedding_count=document.embedding_count
+        )
+        
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error getting document {document_id}: {str(e)}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+@router.delete("/{document_id}")
+async def delete_document(
+    document_id: str,
+    db: Session = Depends(get_db)
+):
+    """Delete a document and all associated data"""
+    try:
+        document = db.query(Document).filter(Document.id == document_id).first()
+        
+        if not document:
+            raise HTTPException(status_code=404, detail="Document not found")
+        
+        # Get all chunk IDs for vector database cleanup
+        chunks = db.query(DocumentChunk).filter(DocumentChunk.document_id == document_id).all()
+        chunk_ids = [str(chunk.id) for chunk in chunks]
+        
+        # Delete from vector database
+        if chunk_ids:
+            from ...services.vector_database import vector_db_service
+            await vector_db_service.delete_embeddings(chunk_ids)
+        
+        # Delete from SQL database (cascading)
+        db.query(VectorEmbedding).filter(VectorEmbedding.document_id == document_id).delete()
+        db.query(DocumentChunk).filter(DocumentChunk.document_id == document_id).delete()
+        db.query(Document).filter(Document.id == document_id).delete()
+        
+        db.commit()
+        
+        logger.info(f"Deleted document {document_id} and {len(chunk_ids)} associated chunks")
+        
+        return {"message": f"Document {document_id} deleted successfully"}
+        
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error deleting document {document_id}: {str(e)}")
+        db.rollback()
+        raise HTTPException(status_code=500, detail=str(e))
+
+@router.get("/{document_id}/chunks")
+async def get_document_chunks(
+    document_id: str,
+    page: int = 1,
+    page_size: int = 10,
+    db: Session = Depends(get_db)
+):
+    """Get chunks for a specific document"""
+    try:
+        # Verify document exists
+        document = db.query(Document).filter(Document.id == document_id).first()
+        if not document:
+            raise HTTPException(status_code=404, detail="Document not found")
+        
+        # Get chunks with pagination
+        offset = (page - 1) * page_size
+        chunks = db.query(DocumentChunk).filter(
+            DocumentChunk.document_id == document_id
+        ).offset(offset).limit(page_size).all()
+        
+        total_count = db.query(DocumentChunk).filter(
+            DocumentChunk.document_id == document_id
+        ).count()
+        
+        chunk_data = []
+        for chunk in chunks:
+            chunk_data.append({
+                "chunk_id": str(chunk.id),
+                "chunk_index": chunk.chunk_index,
+                "content": chunk.content[:500] + "..." if len(chunk.content) > 500 else chunk.content,
+                "word_count": chunk.word_count,
+                "char_count": chunk.char_count,
+                "created_timestamp": chunk.created_timestamp,
+                "metadata": chunk.metadata
+            })
+        
+        return {
+            "document_id": document_id,
+            "chunks": chunk_data,
+            "total_count": total_count,
+            "page": page,
+            "page_size": page_size
+        }
+        
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error getting chunks for document {document_id}: {str(e)}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+@router.get("/{document_id}/stats")
+async def get_document_stats(
+    document_id: str,
+    db: Session = Depends(get_db)
+):
+    """Get document statistics"""
+    try:
+        document = db.query(Document).filter(Document.id == document_id).first()
+        if not document:
+            raise HTTPException(status_code=404, detail="Document not found")
+        
+        # Get chunk statistics
+        chunk_stats = db.query(
+            db.func.count(DocumentChunk.id).label('total_chunks'),
+            db.func.sum(DocumentChunk.word_count).label('total_words'),
+            db.func.sum(DocumentChunk.char_count).label('total_chars'),
+            db.func.avg(DocumentChunk.word_count).label('avg_words_per_chunk'),
+            db.func.avg(DocumentChunk.char_count).label('avg_chars_per_chunk')
+        ).filter(DocumentChunk.document_id == document_id).first()
+        
+        # Get embedding count
+        embedding_count = db.query(VectorEmbedding).filter(
+            VectorEmbedding.document_id == document_id
+        ).count()
+        
+        return {
+            "document_id": document_id,
+            "title": document.title,
+            "file_type": document.file_type,
+            "file_size": document.file_size,
+            "processed": document.processed,
+            "statistics": {
+                "total_chunks": chunk_stats.total_chunks or 0,
+                "total_words": chunk_stats.total_words or 0,
+                "total_characters": chunk_stats.total_chars or 0,
+                "average_words_per_chunk": float(chunk_stats.avg_words_per_chunk or 0),
+                "average_chars_per_chunk": float(chunk_stats.avg_chars_per_chunk or 0),
+                "embeddings_created": embedding_count
+            },
+            "upload_timestamp": document.upload_timestamp,
+            "metadata": document.metadata
+        }
+        
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error getting stats for document {document_id}: {str(e)}")
+        raise HTTPException(status_code=500, detail=str(e))
