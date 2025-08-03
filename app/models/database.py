@@ -26,7 +26,7 @@ class Document(Base):
     processed = Column(Boolean, default=False)
     chunk_count = Column(Integer, default=0)
     embedding_count = Column(Integer, default=0)
-    metadata = Column(JSON, nullable=True)
+    doc_metadata = Column(JSON, nullable=True)
 
 class DocumentChunk(Base):
     """Document chunk model for storing text chunks"""
@@ -42,7 +42,7 @@ class DocumentChunk(Base):
     word_count = Column(Integer, nullable=False)
     char_count = Column(Integer, nullable=False)
     created_timestamp = Column(DateTime(timezone=True), server_default=func.now())
-    metadata = Column(JSON, nullable=True)
+    chunk_metadata = Column(JSON, nullable=True)
 
 class VectorEmbedding(Base):
     """Vector embedding model for storing document embeddings"""
@@ -71,4 +71,4 @@ class QueryLog(Base):
     success = Column(Boolean, default=True)
     error_message = Column(Text, nullable=True)
     created_timestamp = Column(DateTime(timezone=True), server_default=func.now())
-    metadata = Column(JSON, nullable=True)
+    query_metadata = Column(JSON, nullable=True)

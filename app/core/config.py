@@ -47,6 +47,11 @@ class Settings(BaseSettings):
     CHUNK_SIZE: int = 1000
     CHUNK_OVERLAP: int = 200
     
+    # Token Budget Configuration
+    TOKEN_DAILY_LIMIT: int = 100000  # Daily token limit
+    TOKEN_HOURLY_LIMIT: int = 10000  # Hourly token limit
+    TOKEN_MONITORING_ENABLED: bool = True
+    
     class Config:
         env_file = ".env"
         case_sensitive = True
