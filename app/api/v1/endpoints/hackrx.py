@@ -38,7 +38,7 @@ from app.services.vector_database import vector_db_service
 from app.services.llm_service import llm_service
 from app.services.response_formatter import ResponseFormatter
 from app.services.response_optimizer import ResponseOptimizer
-from app.services.context_selector import ContextSelector
+
 from app.services.parallel_processor import ParallelProcessor
 from app.services.cache_service import CacheService
 from app.services.fallback_handlers import (
@@ -53,7 +53,7 @@ router = APIRouter()
 # Initialize enhanced services
 response_formatter = ResponseFormatter()
 response_optimizer = ResponseOptimizer()
-context_selector = ContextSelector()
+
 parallel_processor = ParallelProcessor()
 cache_service = CacheService()
 
