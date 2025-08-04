@@ -45,7 +45,7 @@ class ContextSelector:
     """Smart context selection with token optimization"""
     
     def __init__(self):
-        self.model = settings.OPENAI_MODEL
+        self.model = settings.GEMINI_MODEL
         self.max_context_tokens = 4000  # Conservative limit for context
         self.min_chunk_relevance = 0.3  # Minimum relevance threshold
         self.diversity_weight = 0.2  # Weight for diversity scoring

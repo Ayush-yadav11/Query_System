@@ -1,5 +1,5 @@
 """
-LLM service for query processing and answer generation
+LLM service for query processing and answer generation using Google Gemini
 """
 
 import asyncio
@@ -7,7 +7,7 @@ import time
 import re
 from typing import List, Dict, Any, Optional, Tuple, Literal
 from enum import Enum
-import openai
+import google.generativeai as genai
 from tenacity import retry, stop_after_attempt, wait_exponential
 
 from ..core.config import settings
@@ -16,6 +16,8 @@ from ..core.token_monitor import token_monitor, TokenUsage
 from .context_selector import context_selector, SelectionStrategy
 from .parallel_processor import parallel_processor, ProcessingMode
 from .cache_service import cache_service
+from .response_formatter import response_formatter
+from .response_optimizer import response_optimizer, OptimizationStrategy
 
 class DocumentDomain(Enum):
     """Document domain types for specialized prompt engineering"""
@@ -50,11 +52,14 @@ class LLMService:
     """Service for LLM-powered query processing and answer generation"""
     
     def __init__(self):
-        # Initialize OpenAI client
-        openai.api_key = settings.OPENAI_API_KEY
-        self.model = settings.OPENAI_MODEL
-        self.max_tokens = 4096
+        # Initialize Gemini client
+        genai.configure(api_key=settings.GEMINI_API_KEY)
+        self.model = settings.GEMINI_MODEL
+        self.max_tokens = 8192  # Gemini supports larger context
         self.temperature = 0.1  # Low temperature for consistent, factual answers
+        
+        # Initialize Gemini model
+        self.gemini_model = genai.GenerativeModel(self.model)
         
         # Initialize domain-specific prompt templates
         self.prompt_templates = self._initialize_prompt_templates()
@@ -605,24 +610,42 @@ For general questions:
             if not can_proceed:
                 raise ValueError(f"Token budget exceeded: {budget_message}")
             
-            # Call OpenAI API
-            response = await openai.ChatCompletion.acreate(
-                model=self.model,
-                messages=messages,
-                max_tokens=self.max_tokens,
-                temperature=self.temperature
-            )
+            # Combine system and user prompts for Gemini
+            full_prompt = f"{system_prompt}\n\n{query_prompt}"
             
-            # Extract response and actual token usage
-            raw_answer = response.choices[0].message.content
-            actual_prompt_tokens = response.usage.prompt_tokens
-            actual_completion_tokens = response.usage.completion_tokens
+            # Call Gemini API with proper error handling
+            try:
+                generation_config = genai.GenerationConfig(
+                    max_output_tokens=self.max_tokens,
+                    temperature=self.temperature,
+                )
+                
+                response = await asyncio.to_thread(
+                    self.gemini_model.generate_content,
+                    full_prompt,
+                    generation_config=generation_config
+                )
+                
+                # Extract response with safety check
+                if response.text:
+                    raw_answer = response.text
+                else:
+                    # Handle case where response is blocked or empty
+                    raw_answer = "I apologize, but I couldn't generate a response for this query. Please try rephrasing your question."
+                    
+            except Exception as api_error:
+                logger.error(f"Gemini API error: {str(api_error)}")
+                raise Exception(f"Gemini API call failed: {str(api_error)}")
             processing_time = time.time() - start_time
             
-            # Record actual token usage
+            # Estimate token usage (Gemini doesn't provide exact counts)
+            estimated_prompt_tokens = token_monitor.estimate_tokens(full_prompt, self.model)
+            estimated_completion_tokens = token_monitor.estimate_tokens(raw_answer, self.model)
+            
+            # Record estimated token usage
             token_usage = token_monitor.record_usage(
-                prompt_tokens=actual_prompt_tokens,
-                completion_tokens=actual_completion_tokens,
+                prompt_tokens=estimated_prompt_tokens,
+                completion_tokens=estimated_completion_tokens,
                 model=self.model,
                 operation_type="chat_completion"
             )
@@ -649,6 +672,13 @@ For general questions:
                 "question": question,
                 "answer": parsed_answer.get('answer', raw_answer),
                 "confidence_score": confidence_score,
+                "raw_llm_response": raw_answer,
+                "parsed_response": parsed_answer,
+                "processing_time": processing_time,
+                "token_usage": token_usage,
+                "domain": domain.value,
+                "question_type": question_type.value,
+                "enhanced_metadata": enhanced_metadata,
                 "confidence_text": parsed_answer.get('confidence_text', 'Medium'),
                 "source_chunks": context_chunks,
                 "reasoning": parsed_answer.get('reasoning', ''),
@@ -1867,6 +1897,225 @@ For general questions:
         logger.info(f"Parallel chunk processing completed: {processing_stats.successful_tasks}/{len(document_chunks)} successful")
         
         return processed_chunks, processing_metadata
+    
+    async def process_query_with_enhanced_formatting(
+        self,
+        question: str,
+        context_chunks: List[Dict[str, Any]],
+        domain: Optional[DocumentDomain] = None,
+        question_type: Optional[QuestionType] = None,
+        optimization_strategy: OptimizationStrategy = OptimizationStrategy.COMPLEXITY_BASED
+    ) -> Dict[str, Any]:
+        """
+        Process a query with enhanced response formatting and optimization
+        
+        Args:
+            question: User question
+            context_chunks: Relevant document chunks
+            domain: Document domain (auto-detected if None)
+            question_type: Question type (auto-detected if None)
+            optimization_strategy: Strategy for response optimization
+            
+        Returns:
+            Enhanced answer with detailed formatting and attribution
+        """
+        start_time = time.time()
+        
+        try:
+            # First get the basic LLM response
+            basic_result = await self.process_query(question, context_chunks, domain, question_type)
+            
+            if "error" in basic_result:
+                return basic_result
+            
+            # Extract token usage info
+            token_usage_dict = basic_result.get("token_usage", {})
+            token_usage = None
+            if token_usage_dict:
+                from ..models.schemas import TokenUsageInfo
+                token_usage = TokenUsageInfo(
+                    prompt_tokens=token_usage_dict.get("prompt_tokens", 0),
+                    completion_tokens=token_usage_dict.get("completion_tokens", 0),
+                    total_tokens=token_usage_dict.get("total_tokens", 0),
+                    estimated_cost=token_usage_dict.get("estimated_cost", 0.0),
+                    model=token_usage_dict.get("model", self.model),
+                    operation_type=token_usage_dict.get("operation_type", "chat_completion")
+                )
+            
+            # Prepare processing metadata
+            processing_metadata = {
+                "processing_time": basic_result.get("processing_time", 0.0),
+                "domain": basic_result.get("domain", "general"),
+                "question_type": basic_result.get("question_type", "general"),
+                "cache_hit": basic_result.get("cache_hit", False),
+                "enhanced_metadata": basic_result.get("enhanced_metadata", {})
+            }
+            
+            # Format enhanced answer
+            enhanced_answer = await response_formatter.format_enhanced_answer(
+                question=question,
+                raw_llm_response=basic_result.get("raw_llm_response", basic_result["answer"]),
+                context_chunks=context_chunks,
+                processing_metadata=processing_metadata,
+                token_usage=token_usage
+            )
+            
+            # Optimize response length and quality
+            optimized_answer = await response_optimizer.optimize_response_length(
+                enhanced_answer,
+                optimization_strategy
+            )
+            
+            # Validate answer quality
+            quality_metrics = await response_optimizer.validate_answer_quality(
+                optimized_answer,
+                context_chunks
+            )
+            
+            # Prepare final result
+            result = {
+                "question": question,
+                "enhanced_answer": optimized_answer,
+                "quality_metrics": quality_metrics,
+                "processing_time": time.time() - start_time,
+                "basic_result": basic_result  # Include basic result for backward compatibility
+            }
+            
+            # Cache the enhanced result
+            context_hash = cache_service.generate_context_hash(context_chunks)
+            await cache_service.cache_llm_response(
+                question, context_hash, self.model, result, ttl=3600
+            )
+            
+            return result
+            
+        except Exception as e:
+            logger.error(f"Error processing query with enhanced formatting: {str(e)}", exc_info=True)
+            
+            # Fallback to basic processing
+            try:
+                basic_result = await self.process_query(question, context_chunks, domain, question_type)
+                return {
+                    "question": question,
+                    "enhanced_answer": None,
+                    "quality_metrics": None,
+                    "processing_time": time.time() - start_time,
+                    "basic_result": basic_result,
+                    "error": f"Enhanced formatting failed: {str(e)}"
+                }
+            except Exception as fallback_error:
+                return {
+                    "question": question,
+                    "enhanced_answer": None,
+                    "quality_metrics": None,
+                    "processing_time": time.time() - start_time,
+                    "basic_result": None,
+                    "error": f"Both enhanced and basic processing failed: {str(e)}, {str(fallback_error)}"
+                }
+    
+    async def process_multiple_queries_with_consistency_check(
+        self,
+        questions: List[str],
+        context_chunks: List[Dict[str, Any]],
+        domain: Optional[DocumentDomain] = None,
+        optimization_strategy: OptimizationStrategy = OptimizationStrategy.COMPLEXITY_BASED
+    ) -> Dict[str, Any]:
+        """
+        Process multiple queries with consistency checking
+        
+        Args:
+            questions: List of questions to process
+            context_chunks: Relevant document chunks
+            domain: Document domain (auto-detected if None)
+            optimization_strategy: Strategy for response optimization
+            
+        Returns:
+            Results with consistency analysis
+        """
+        start_time = time.time()
+        
+        try:
+            # Process all questions with enhanced formatting
+            enhanced_answers = []
+            processing_errors = []
+            
+            for question in questions:
+                try:
+                    result = await self.process_query_with_enhanced_formatting(
+                        question, context_chunks, domain, None, optimization_strategy
+                    )
+                    
+                    if result.get("enhanced_answer"):
+                        enhanced_answers.append(result["enhanced_answer"])
+                    else:
+                        processing_errors.append({
+                            "question": question,
+                            "error": result.get("error", "Unknown error")
+                        })
+                        
+                except Exception as e:
+                    processing_errors.append({
+                        "question": question,
+                        "error": str(e)
+                    })
+            
+            # Check consistency across answers
+            consistency_check = None
+            if len(enhanced_answers) > 1:
+                consistency_check = await response_optimizer.check_answer_consistency(
+                    enhanced_answers,
+                    similarity_threshold=0.7
+                )
+            
+            # Calculate overall quality metrics
+            overall_quality = None
+            if enhanced_answers:
+                quality_scores = []
+                for answer in enhanced_answers:
+                    quality_metrics = await response_optimizer.validate_answer_quality(
+                        answer, context_chunks
+                    )
+                    quality_scores.append(quality_metrics.overall_score)
+                
+                overall_quality = {
+                    "average_quality": sum(quality_scores) / len(quality_scores),
+                    "min_quality": min(quality_scores),
+                    "max_quality": max(quality_scores),
+                    "quality_variance": self._calculate_variance(quality_scores)
+                }
+            
+            return {
+                "questions": questions,
+                "enhanced_answers": enhanced_answers,
+                "consistency_check": consistency_check,
+                "overall_quality": overall_quality,
+                "processing_errors": processing_errors,
+                "total_processing_time": time.time() - start_time,
+                "successful_answers": len(enhanced_answers),
+                "failed_answers": len(processing_errors)
+            }
+            
+        except Exception as e:
+            logger.error(f"Error processing multiple queries with consistency check: {str(e)}", exc_info=True)
+            return {
+                "questions": questions,
+                "enhanced_answers": [],
+                "consistency_check": None,
+                "overall_quality": None,
+                "processing_errors": [{"error": str(e)}],
+                "total_processing_time": time.time() - start_time,
+                "successful_answers": 0,
+                "failed_answers": len(questions)
+            }
+    
+    def _calculate_variance(self, values: List[float]) -> float:
+        """Calculate variance of a list of values"""
+        if not values:
+            return 0.0
+        
+        mean = sum(values) / len(values)
+        variance = sum((x - mean) ** 2 for x in values) / len(values)
+        return variance
 
 # Global instance
 llm_service = LLMService()

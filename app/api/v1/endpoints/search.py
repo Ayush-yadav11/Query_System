@@ -6,16 +6,16 @@ from typing import List, Optional
 from fastapi import APIRouter, HTTPException, Depends, Query
 from sqlalchemy.orm import Session
 
-from ...core.database import get_db
-from ...core.logging import logger
-from ...models.schemas import (
+from app.core.database import get_db
+from app.core.logging import logger
+from app.models.schemas import (
     DocumentSearchRequest, DocumentSearchResponse, DocumentChunk, 
     AnswerWithExplanation, DetailedQueryResponse
 )
-from ...models.database import Document, DocumentChunk as DBDocumentChunk, VectorEmbedding
-from ...services.embedding_service import embedding_service
-from ...services.vector_database import vector_db_service
-from ...services.llm_service import llm_service
+from app.models.database import Document, DocumentChunk as DBDocumentChunk, VectorEmbedding
+from app.services.embedding_service import embedding_service
+from app.services.vector_database import vector_db_service
+from app.services.llm_service import llm_service
 
 router = APIRouter()
 

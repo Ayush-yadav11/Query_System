@@ -6,9 +6,9 @@ from fastapi import APIRouter, HTTPException, Depends
 from typing import Dict, Any, Optional
 import time
 
-from ...core.monitoring import health_checker, metrics_collector, system_monitor
-from ...core.logging import logger
-from ...models.schemas import HealthResponse
+from app.core.monitoring import health_checker, metrics_collector, system_monitor
+from app.core.logging import logger
+from app.models.schemas import HealthResponse
 
 router = APIRouter()
 

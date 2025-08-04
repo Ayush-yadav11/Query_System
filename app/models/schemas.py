@@ -131,9 +131,22 @@ class HackRXRequest(BaseModel):
         
         return self
 
+class ProcessingMetadata(BaseModel):
+    """Model for processing metadata"""
+    total_processing_time: float = Field(..., description="Total processing time in seconds")
+    validation_time: float = Field(..., description="Request validation time")
+    document_processing_time: float = Field(..., description="Document processing time")
+    answer_generation_time: float = Field(..., description="Answer generation time")
+    optimization_time: float = Field(..., description="Response optimization time")
+    token_usage: Optional["TokenUsageInfo"] = Field(None, description="Token usage information")
+    cache_hits: int = Field(default=0, description="Number of cache hits")
+    quality_scores: List[float] = Field(default_factory=list, description="Answer quality scores")
+    enhancement_version: str = Field(default="v1", description="Enhancement version used")
+
 class HackRXResponse(BaseModel):
     """Model for HackRX API response"""
     answers: List[str] = Field(..., description="List of answers corresponding to questions")
+    processing_metadata: Optional[ProcessingMetadata] = Field(None, description="Processing metadata (optional)")
 
 class DocumentUploadRequest(BaseModel):
     """Model for document upload request"""
@@ -185,8 +198,53 @@ class OptimizationMetadata(BaseModel):
     truncated_chunks: int = Field(..., description="Number of chunks that were truncated")
     tokens_saved: Optional[int] = Field(None, description="Number of tokens saved through optimization")
 
+class SourceAttribution(BaseModel):
+    """Model for source attribution in answers"""
+    chunk_id: str = Field(..., description="Unique chunk identifier")
+    content_excerpt: str = Field(..., description="Relevant excerpt from the source")
+    document_section: Optional[str] = Field(None, description="Document section or page reference")
+    relevance_score: float = Field(..., description="Relevance score for this source")
+    metadata: Dict[str, Any] = Field(default_factory=dict, description="Additional source metadata")
+
+class ClauseReference(BaseModel):
+    """Model for specific clause references"""
+    clause_id: str = Field(..., description="Clause identifier or reference")
+    clause_text: str = Field(..., description="Full or partial clause text")
+    clause_type: str = Field(..., description="Type of clause (policy, legal, procedure, etc.)")
+    section_reference: Optional[str] = Field(None, description="Section or page reference")
+    relevance_explanation: str = Field(..., description="Explanation of why this clause is relevant")
+
+class ConfidenceIndicators(BaseModel):
+    """Model for detailed confidence indicators"""
+    overall_confidence: float = Field(..., description="Overall confidence score (0-1)")
+    source_quality: float = Field(..., description="Quality of source material (0-1)")
+    answer_completeness: float = Field(..., description="Completeness of the answer (0-1)")
+    reasoning_clarity: float = Field(..., description="Clarity of reasoning (0-1)")
+    factual_consistency: float = Field(..., description="Consistency with source facts (0-1)")
+    confidence_explanation: str = Field(..., description="Explanation of confidence assessment")
+
+class ReasoningExplanation(BaseModel):
+    """Model for detailed reasoning explanation"""
+    analysis_steps: List[str] = Field(..., description="Step-by-step analysis process")
+    key_factors: List[str] = Field(..., description="Key factors considered in the decision")
+    assumptions_made: List[str] = Field(default_factory=list, description="Assumptions made during analysis")
+    alternative_interpretations: List[str] = Field(default_factory=list, description="Alternative interpretations considered")
+    limitations: List[str] = Field(default_factory=list, description="Limitations or uncertainties in the analysis")
+
+class EnhancedAnswer(BaseModel):
+    """Model for enhanced answer with detailed formatting and attribution"""
+    question: str = Field(..., description="Original question")
+    answer: str = Field(..., description="Generated answer")
+    confidence_indicators: ConfidenceIndicators = Field(..., description="Detailed confidence assessment")
+    source_attribution: List[SourceAttribution] = Field(..., description="Detailed source attribution")
+    reasoning_explanation: ReasoningExplanation = Field(..., description="Detailed reasoning explanation")
+    clause_references: List[ClauseReference] = Field(default_factory=list, description="Specific clause references")
+    answer_quality_score: float = Field(..., description="Overall answer quality score (0-1)")
+    processing_metadata: Dict[str, Any] = Field(default_factory=dict, description="Processing metadata")
+    token_usage: Optional[TokenUsageInfo] = Field(None, description="Token usage information")
+
 class AnswerWithExplanation(BaseModel):
-    """Model for answer with explanation and sources"""
+    """Model for answer with explanation and sources (backward compatibility)"""
     question: str = Field(..., description="Original question")
     answer: str = Field(..., description="Generated answer")
     confidence_score: float = Field(..., description="Confidence score (0-1)")

@@ -1,10 +1,10 @@
 """
-OpenAI embedding service for generating text embeddings
+Gemini embedding service for generating text embeddings
 """
 
 import asyncio
 from typing import List, Dict, Any, Optional, Tuple
-import openai
+import google.generativeai as genai
 from tenacity import retry, stop_after_attempt, wait_exponential
 
 from ..core.config import settings
@@ -14,13 +14,13 @@ from .parallel_processor import parallel_processor, ProcessingMode
 from .cache_service import cache_service
 
 class EmbeddingService:
-    """Service for generating text embeddings using OpenAI"""
+    """Service for generating text embeddings using Google Gemini"""
     
     def __init__(self):
-        # Initialize OpenAI client
-        openai.api_key = settings.OPENAI_API_KEY
+        # Initialize Gemini client
+        genai.configure(api_key=settings.GEMINI_API_KEY)
         self.model = settings.EMBEDDING_MODEL
-        self.max_tokens = 8191  # Maximum tokens for text-embedding-ada-002
+        self.max_tokens = 2048  # Maximum tokens for Gemini embeddings
         self.batch_size = 100   # Process embeddings in batches
     
     @retry(stop=stop_after_attempt(3), wait=wait_exponential(multiplier=1, min=4, max=10))
@@ -47,12 +47,19 @@ class EmbeddingService:
             optimized_text = token_monitor.optimize_text_for_tokens(text, self.max_tokens, self.model)
             actual_tokens = token_monitor.estimate_tokens(optimized_text, self.model)
             
-            response = await openai.Embedding.acreate(
+            response = await asyncio.to_thread(
+                genai.embed_content,
                 model=self.model,
-                input=optimized_text
+                content=optimized_text,
+                task_type="retrieval_document"
             )
             
-            embedding = response['data'][0]['embedding']
+            # Handle different response formats
+            if isinstance(response, dict) and 'embedding' in response:
+                embedding = response['embedding']
+            else:
+                # For newer API versions, response might be different
+                embedding = response.embedding if hasattr(response, 'embedding') else response
             
             # Record actual usage
             usage = token_monitor.record_usage(
@@ -97,12 +104,25 @@ class EmbeddingService:
                 optimized_text = token_monitor.optimize_text_for_tokens(text, self.max_tokens, self.model)
                 processed_texts.append(optimized_text)
             
-            response = await openai.Embedding.acreate(
-                model=self.model,
-                input=processed_texts
-            )
-            
-            embeddings = [item['embedding'] for item in response['data']]
+            # Gemini doesn't support batch embeddings, so process individually
+            embeddings = []
+            for text in processed_texts:
+                response = await asyncio.to_thread(
+                    genai.embed_content,
+                    model=self.model,
+                    content=text,
+                    task_type="retrieval_document"
+                )
+                
+                # Handle different response formats
+                if isinstance(response, dict) and 'embedding' in response:
+                    embedding = response['embedding']
+                else:
+                    embedding = response.embedding if hasattr(response, 'embedding') else response
+                    
+                embeddings.append(embedding)
+                # Small delay to respect rate limits
+                await asyncio.sleep(0.1)
             
             # Record usage for each text in batch
             for text in processed_texts:

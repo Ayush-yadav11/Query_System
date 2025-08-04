@@ -6,12 +6,12 @@ from typing import List, Optional
 from fastapi import APIRouter, HTTPException, Depends, UploadFile, File, Form
 from sqlalchemy.orm import Session
 
-from ...core.database import get_db
-from ...core.logging import logger
-from ...models.schemas import (
+from app.core.database import get_db
+from app.core.logging import logger
+from app.models.schemas import (
     DocumentUploadResponse, DocumentInfo, DocumentListResponse, ErrorResponse
 )
-from ...models.database import Document, DocumentChunk, VectorEmbedding
+from app.models.database import Document, DocumentChunk, VectorEmbedding
 
 router = APIRouter()
 
@@ -112,7 +112,7 @@ async def delete_document(
         
         # Delete from vector database
         if chunk_ids:
-            from ...services.vector_database import vector_db_service
+            from app.services.vector_database import vector_db_service
             await vector_db_service.delete_embeddings(chunk_ids)
         
         # Delete from SQL database (cascading)

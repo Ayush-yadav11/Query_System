@@ -4,16 +4,49 @@ SQLAlchemy database models
 
 from sqlalchemy import Column, Integer, String, Text, DateTime, Float, JSON, Boolean
 from sqlalchemy.sql import func
-from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy.types import TypeDecorator, CHAR
+from sqlalchemy.dialects.postgresql import UUID as PostgresUUID
 import uuid
 
 from ..core.database import Base
+
+class UUID(TypeDecorator):
+    """Platform-independent UUID type.
+    Uses PostgreSQL's UUID type, otherwise uses CHAR(36), storing as stringified hex values.
+    """
+    impl = CHAR
+    cache_ok = True
+
+    def load_dialect_impl(self, dialect):
+        if dialect.name == 'postgresql':
+            return dialect.type_descriptor(PostgresUUID())
+        else:
+            return dialect.type_descriptor(CHAR(36))
+
+    def process_bind_param(self, value, dialect):
+        if value is None:
+            return value
+        elif dialect.name == 'postgresql':
+            return str(value)
+        else:
+            if not isinstance(value, uuid.UUID):
+                return str(uuid.UUID(value))
+            else:
+                return str(value)
+
+    def process_result_value(self, value, dialect):
+        if value is None:
+            return value
+        else:
+            if not isinstance(value, uuid.UUID):
+                return uuid.UUID(value)
+            return value
 
 class Document(Base):
     """Document model for storing document metadata"""
     __tablename__ = "documents"
     
-    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    id = Column(UUID(), primary_key=True, default=uuid.uuid4)
     title = Column(String(255), nullable=False)
     filename = Column(String(255), nullable=False)
     file_type = Column(String(10), nullable=False)  # pdf, docx, eml
@@ -32,8 +65,8 @@ class DocumentChunk(Base):
     """Document chunk model for storing text chunks"""
     __tablename__ = "document_chunks"
     
-    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
-    document_id = Column(UUID(as_uuid=True), nullable=False)
+    id = Column(UUID(), primary_key=True, default=uuid.uuid4)
+    document_id = Column(UUID(), nullable=False)
     chunk_index = Column(Integer, nullable=False)
     content = Column(Text, nullable=False)
     content_hash = Column(String(64), nullable=False)  # SHA256 hash for deduplication
@@ -48,9 +81,9 @@ class VectorEmbedding(Base):
     """Vector embedding model for storing document embeddings"""
     __tablename__ = "vector_embeddings"
     
-    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
-    chunk_id = Column(UUID(as_uuid=True), nullable=False)
-    document_id = Column(UUID(as_uuid=True), nullable=False)
+    id = Column(UUID(), primary_key=True, default=uuid.uuid4)
+    chunk_id = Column(UUID(), nullable=False)
+    document_id = Column(UUID(), nullable=False)
     embedding_vector = Column(JSON, nullable=False)  # Store as JSON array
     embedding_model = Column(String(100), nullable=False)
     vector_dimension = Column(Integer, nullable=False)
@@ -60,9 +93,9 @@ class QueryLog(Base):
     """Query log model for tracking queries and responses"""
     __tablename__ = "query_logs"
     
-    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    id = Column(UUID(), primary_key=True, default=uuid.uuid4)
     query_text = Column(Text, nullable=False)
-    document_id = Column(UUID(as_uuid=True), nullable=True)
+    document_id = Column(UUID(), nullable=True)
     response_text = Column(Text, nullable=True)
     confidence_score = Column(Float, nullable=True)
     processing_time = Column(Float, nullable=True)  # in seconds

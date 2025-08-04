@@ -15,14 +15,19 @@ class Settings(BaseSettings):
     API_V1_STR: str = "/api/v1"
     DEBUG: bool = True
     
-    # OpenAI Configuration
-    OPENAI_API_KEY: str
-    OPENAI_MODEL: str = "gpt-4-turbo-preview"
+    # Gemini Configuration
+    GEMINI_API_KEY: str
+    GEMINI_MODEL: str = "gemini-1.5-pro"
     
+    # Vector Database Configuration
     # Pinecone Configuration
-    PINECONE_API_KEY: str
-    PINECONE_ENVIRONMENT: str
+    PINECONE_API_KEY: Optional[str] = None
+    PINECONE_ENVIRONMENT: Optional[str] = None
     PINECONE_INDEX_NAME: str = "document-search"
+    
+    # FAISS Configuration
+    USE_FAISS: bool = True
+    FAISS_INDEX_PATH: str = "./data/faiss_index"
     
     # Database Configuration
     DATABASE_URL: str
@@ -38,12 +43,12 @@ class Settings(BaseSettings):
     ALLOWED_EXTENSIONS: str = "pdf,docx,eml"
     
     # Vector Database
-    VECTOR_DIMENSION: int = 1536
+    VECTOR_DIMENSION: int = 768  # Gemini embedding dimension
     TOP_K_RESULTS: int = 10
     SIMILARITY_THRESHOLD: float = 0.7
     
     # Embedding Configuration
-    EMBEDDING_MODEL: str = "text-embedding-ada-002"
+    EMBEDDING_MODEL: str = "models/embedding-001"
     CHUNK_SIZE: int = 1000
     CHUNK_OVERLAP: int = 200
     
