@@ -44,15 +44,14 @@ class HackRXRequest(BaseModel):
         except Exception:
             raise ValueError("Invalid URL format")
         
-        # Check for supported schemes
-        if parsed.scheme.lower() not in ['http', 'https']:
-            raise ValueError("URL must use HTTP or HTTPS protocol")
+        # Check for supported schemes (allow file:// for local testing)
+        if parsed.scheme.lower() not in ['http', 'https', 'file']:
+            raise ValueError("URL must use HTTP, HTTPS, or FILE protocol")
         
         # Check for suspicious patterns that might indicate security issues
         suspicious_patterns = [
             r'javascript:',
             r'data:',
-            r'file:',
             r'ftp:',
             r'<script',
             r'javascript',

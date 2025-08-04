@@ -5,6 +5,8 @@ Document management endpoints
 from typing import List, Optional
 from fastapi import APIRouter, HTTPException, Depends, UploadFile, File, Form
 from sqlalchemy.orm import Session
+import hashlib
+import asyncio
 
 from app.core.database import get_db
 from app.core.logging import logger
@@ -93,6 +95,175 @@ async def get_document(
     except Exception as e:
         logger.error(f"Error getting document {document_id}: {str(e)}")
         raise HTTPException(status_code=500, detail=str(e))
+
+@router.post("/upload", response_model=DocumentUploadResponse)
+async def upload_document(
+    file: UploadFile = File(...),
+    title: Optional[str] = Form(None),
+    category: Optional[str] = Form(None),
+    db: Session = Depends(get_db)
+):
+    """Upload a document file (PDF, DOCX, EML) - Simplified version"""
+    import uuid
+    import time
+    
+    start_time = time.time()
+    
+    try:
+        logger.info(f"Starting upload of document: {file.filename}")
+        
+        # Validate file type
+        allowed_extensions = ['pdf', 'docx', 'eml']
+        file_extension = file.filename.split('.')[-1].lower() if '.' in file.filename else ''
+        
+        if file_extension not in allowed_extensions:
+            raise HTTPException(
+                status_code=400, 
+                detail=f"File type '{file_extension}' not supported. Allowed types: {', '.join(allowed_extensions)}"
+            )
+        
+        # Read file content
+        file_content = await file.read()
+        file_size = len(file_content)
+        
+        # Check file size (50MB limit)
+        max_size = 50 * 1024 * 1024  # 50MB
+        if file_size > max_size:
+            raise HTTPException(
+                status_code=400,
+                detail=f"File size ({file_size / (1024*1024):.1f}MB) exceeds maximum allowed size (50MB)"
+            )
+        
+        logger.info(f"File validated: {file.filename}, size: {file_size / (1024*1024):.2f}MB")
+        
+        # Import services
+        from app.services.document_processor import document_processor
+        
+        # Process document - extract text
+        logger.info("Extracting text from document...")
+        text_content, metadata = document_processor.process_document(
+            file_content=file_content,
+            filename=file.filename
+        )
+        
+        logger.info(f"Text extracted: {len(text_content)} characters")
+        
+        # Create chunks from the extracted text
+        logger.info("Creating text chunks...")
+        chunks = document_processor.create_text_chunks(text_content, metadata)
+        
+        logger.info(f"Created {len(chunks)} chunks")
+        
+        # Create document record
+        document_id = str(uuid.uuid4())
+        
+        document = Document(
+            id=document_id,
+            title=title or file.filename,
+            filename=file.filename,
+            file_type=file_extension,
+            file_size=file_size,
+            category=category,
+            processed=True,
+            chunk_count=len(chunks),
+            embedding_count=0  # Will update after embeddings
+        )
+        
+        db.add(document)
+        db.flush()  # Get the document ID
+        
+        logger.info(f"Document record created with ID: {document_id}")
+        
+        # Create document chunks
+        chunk_records = []
+        for i, chunk in enumerate(chunks):
+            chunk_record = DocumentChunk(
+                id=str(uuid.uuid4()),
+                document_id=document_id,
+                chunk_index=i,
+                content=chunk.get('content', chunk) if isinstance(chunk, dict) else chunk,
+                content_hash=hashlib.sha256(str(chunk).encode()).hexdigest()[:16],
+                page_number=chunk.get('page_number') if isinstance(chunk, dict) else None,
+                section_title=chunk.get('section_title') if isinstance(chunk, dict) else None,
+                word_count=len(str(chunk).split()),
+                char_count=len(str(chunk)),
+                chunk_metadata=chunk.get('metadata', {}) if isinstance(chunk, dict) else {}
+            )
+            chunk_records.append(chunk_record)
+            db.add(chunk_record)
+        
+        logger.info(f"Created {len(chunk_records)} chunk records")
+        
+        # Commit document and chunks first
+        db.commit()
+        
+        logger.info("Document and chunks saved to database")
+        
+        # Try to generate embeddings (but don't fail if it doesn't work)
+        embedding_count = 0
+        try:
+            logger.info("Attempting to generate embeddings...")
+            from app.services.embedding_service import embedding_service
+            
+            # Prepare chunks for embedding
+            chunks_for_embedding = []
+            for chunk_record in chunk_records:
+                chunks_for_embedding.append({
+                    'content': chunk_record.content,
+                    'metadata': {
+                        'document_id': document_id,
+                        'chunk_id': chunk_record.id,
+                        'chunk_index': chunk_record.chunk_index
+                    }
+                })
+            
+            # Generate embeddings with timeout
+            chunks_with_embeddings, token_usages = await asyncio.wait_for(
+                embedding_service.generate_embeddings_for_chunks(chunks_for_embedding),
+                timeout=120.0  # 2 minute timeout
+            )
+            
+            # Store embeddings
+            for chunk_record, chunk_with_embedding in zip(chunk_records, chunks_with_embeddings):
+                if 'embedding' in chunk_with_embedding:
+                    embedding_record = VectorEmbedding(
+                        id=str(uuid.uuid4()),
+                        chunk_id=chunk_record.id,
+                        document_id=document_id,
+                        embedding_vector=chunk_with_embedding['embedding'],
+                        embedding_model="models/embedding-001",
+                        vector_dimension=len(chunk_with_embedding['embedding'])
+                    )
+                    db.add(embedding_record)
+                    embedding_count += 1
+            
+            # Update document with embedding count
+            document.embedding_count = embedding_count
+            db.commit()
+            
+            logger.info(f"Generated {embedding_count} embeddings")
+            
+        except Exception as embedding_error:
+            logger.warning(f"Embedding generation failed: {str(embedding_error)}")
+            logger.info("Document uploaded successfully but without embeddings")
+        
+        processing_time = time.time() - start_time
+        
+        logger.info(f"Successfully uploaded document: {file.filename} in {processing_time:.2f}s")
+        
+        return DocumentUploadResponse(
+            document_id=document_id,
+            message=f"Document uploaded successfully with {len(chunks)} chunks and {embedding_count} embeddings",
+            chunks_created=len(chunks),
+            embeddings_created=embedding_count
+        )
+        
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error uploading document: {str(e)}")
+        db.rollback()
+        raise HTTPException(status_code=500, detail=f"Failed to upload document: {str(e)}")
 
 @router.delete("/{document_id}")
 async def delete_document(
