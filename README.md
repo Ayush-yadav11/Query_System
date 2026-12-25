@@ -2,6 +2,19 @@
 
 A FastAPI-based document processing and Q&A system that enables intelligent querying of uploaded documents using Large Language Models and vector embeddings.
 
+## What it does
+
+Upload a document and ask a question about it. Four stages run in order: embed the chunks, search them semantically, infer with the LLM, then synthesise an answer with its sources and a confidence score. FastAPI serves the API, OpenAI provides the embeddings, Pinecone or FAISS holds the vectors, and PostgreSQL holds users and tokens.
+
+## My role
+
+This repository is a joint build.
+
+- **Ayush Yadav:** _to be filled in_
+- **Shubhankar Vyas:** _to be filled in_
+
+> Ayush: fill in the two lines above before this page goes in front of anyone, then delete this note. What the repository itself shows: 6 commits by shubhankarvyas and 1 by Ayush Yadav.
+
 ## Features
 
 - **Document Processing**: Supports PDF, DOCX, and email (.eml) file formats
@@ -206,3 +219,4 @@ For issues and questions:
 2. Review the error messages for actionable suggestions
 3. Check the logs for detailed error information
 4. Use the request ID provided in error responses for tracking
+
